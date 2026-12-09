@@ -18,7 +18,9 @@ import {
   haptic,
   host,
   queryClient,
+  ROUTES_AREA,
   ScrollArea,
+  SIDEBAR_NAV_AREA,
   Tip,
   useQuery
 } from '@hermes/plugin-sdk'
@@ -48,6 +50,16 @@ const fetchItems = all => rest(`/items?all=${all ? 1 : 0}`)
 const refresh = () => queryClient.invalidateQueries({ queryKey: [ID] })
 const openChat = id => id && host.openSession(id, { intent: 'tab' })
 const tap = () => haptic('tap')
+
+// Hermes 1.0 redesign (<html data-shell="portal">): no status bar and no right pane strip by
+// default, so the Inbox gets a page and a rail button there. Classic keeps the pane and the chip.
+const PAGE_PATH = '/desktop-inbox'
+const isPortal = () => typeof document !== 'undefined' && document.documentElement.dataset.shell === 'portal'
+const showInbox = () => {
+  if (isPortal()) host.navigate(PAGE_PATH)
+  else host.revealPane(PANE_ID)
+  requestAnimationFrame(() => document.querySelector('.ibx-pane')?.focus())
+}
 
 function useItems(all = false) {
   return useQuery({ queryKey: [...KEY, all], queryFn: () => fetchItems(all), refetchInterval: POLL_MS, staleTime: 10_000 })
@@ -1132,7 +1144,7 @@ function announce(list, { title, one, many, open }) {
   if (!list.length) return
   const single = list.length === 1
   const body = single ? one(list[0]) : many(list.length)
-  const go = () => (single ? open(list[0]) : host.revealPane(PANE_ID))
+  const go = () => (single ? open(list[0]) : showInbox())
   if (typeof document !== 'undefined' && document.hasFocus()) {
     host.notify({ kind: 'info', icon: 'inbox', title, message: body, action: { label: single ? 'Open' : 'Show', onClick: go } })
   } else {
@@ -1150,14 +1162,12 @@ function diffSeen(name, keys) {
   return primed ? keys.filter(k => !seen.has(k)) : []
 }
 
-// Statusbar chip: always mounted, so it also owns notifications.
-function InboxChip() {
-  const a = useAttention()
-  const { q, open, cards, waiting, failed } = a
-  const count = total(a)
-
+// Notifications. One mounted owner per shell: the status bar chip in classic, the
+// title bar watcher in the redesign (it has no status bar).
+function useAnnouncements(a, portalOwner) {
+  const { q, open, cards } = a
   useEffect(() => {
-    if (!q.data?.ok || !pluginCtx) return
+    if (!q.data?.ok || !pluginCtx || isPortal() !== portalOwner) return
     // Snoozed items count as seen too, so waking one is not announced as new.
     const fresh = new Set(diffSeen('seenItems', (q.data.items || []).map(i => i.id)))
     announce(open.filter(i => fresh.has(i.id)), {
@@ -1189,6 +1199,43 @@ function InboxChip() {
     const freshSettled = diffSeen('settledTasks', (q.data.settled || []).map(s => s.task))
     if (freshSettled.length) host.notify({ kind: 'info', icon: 'inbox', message: `Inbox: ${freshSettled.length} item(s) closed because their cards finished` })
   }, [q.dataUpdatedAt])
+}
+
+// The rail button's label carries the count ("Inbox · 3"): the nav row has no badge slot, so
+// the same id is re-registered with a new label when the number changes.
+let navCount = -1
+function registerNav(count) {
+  if (!pluginCtx || count === navCount) return
+  navCount = count
+  pluginCtx.register({
+    id: 'nav',
+    area: SIDEBAR_NAV_AREA,
+    data: { path: PAGE_PATH, label: count > 0 ? `Inbox · ${count > 99 ? '99+' : count}` : 'Inbox', codicon: 'inbox' }
+  })
+}
+
+// Always mounted in the title bar (kept mounted in the redesign): count + redesign notifications.
+function InboxWatcher() {
+  const a = useAttention()
+  useAnnouncements(a, true)
+  const count = total(a)
+  useEffect(() => {
+    if (a.q.isSuccess) registerNav(count)
+  }, [count, a.q.isSuccess])
+  return null
+}
+
+// The Inbox as a page (redesign rail button): the pane's list in a readable column.
+function InboxPage() {
+  return jsx('div', { className: 'ibx-page', children: jsx('div', { className: 'ibx-page-col', children: jsx(InboxPane, {}) }) })
+}
+
+// Statusbar chip (classic).
+function InboxChip() {
+  const a = useAttention()
+  const { open, cards, waiting, failed } = a
+  const count = total(a)
+  useAnnouncements(a, false)
 
   const parts = [
     waiting.length && `${waiting.length} chat(s) waiting on you`,
@@ -1205,8 +1252,7 @@ function InboxChip() {
       'data-active': count > 0 || undefined,
       onClick: () => {
         tap()
-        host.revealPane(PANE_ID)
-        requestAnimationFrame(() => document.querySelector('.ibx-pane')?.focus())
+        showInbox()
       },
       children: [jsx(Codicon, { name: 'inbox' }), count > 0 && jsx('span', { className: 'ibx-mono', children: count > 99 ? '99+' : count })]
     })
@@ -1218,6 +1264,8 @@ function InboxChip() {
 const EASE = 'cubic-bezier(.2,.8,.2,1)'
 const STYLES = `
 .ibx-pane{position:relative;display:flex;height:100%;flex-direction:column;outline:none;font-size:13px;color:var(--ui-text-primary)}
+.ibx-page{height:100%;min-height:0;display:flex;justify-content:center;padding:12px 16px 0}
+.ibx-page-col{width:100%;max-width:760px;min-height:0;height:100%}
 .ibx-mono{font-family:var(--font-mono,ui-monospace,monospace);font-variant-numeric:tabular-nums;font-size:11px}
 .ibx-dim{color:var(--ui-text-quaternary)}
 .ibx-list{display:flex;flex-direction:column;gap:2px;padding:2px 6px 56px}
@@ -1342,5 +1390,8 @@ export default {
       render: () => jsx(InboxPane, {})
     })
     ctx.register({ id: 'chip', area: 'statusBar.right', order: 120, render: () => jsx(InboxChip, {}) })
+    ctx.register({ id: 'watcher', area: 'titleBar.right', order: 999, render: () => jsx(InboxWatcher, {}) })
+    ctx.register({ id: 'page', area: ROUTES_AREA, title: 'Inbox', data: { path: PAGE_PATH }, render: () => jsx(InboxPage, {}) })
+    registerNav(0)
   }
 }
