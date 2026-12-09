@@ -1319,9 +1319,9 @@ function DeskRow({ e, current, leaving, onPick }) {
         onClick: () => onPick(e.key),
         onDoubleClick: () => e.open(),
         children: [
-          jsx('span', { className: 'ibx-icon', 'data-tone': e.tone, children: jsx(Codicon, { name: e.icon }) }),
+          // The icon says the kind (Answer, Decide, Blocked…); hover it for the word.
+          jsx('span', { className: 'ibx-icon', 'data-tone': e.tone, title: e.kind, children: jsx(Codicon, { name: e.icon }) }),
           jsx('span', { className: 'ibx-drow-title', children: e.title }),
-          jsx('span', { className: 'ibx-drow-kind', 'data-tone': e.kindTone, children: e.kind }),
           jsx('span', { className: 'ibx-drow-age ibx-mono', children: e.age })
         ]
       })
