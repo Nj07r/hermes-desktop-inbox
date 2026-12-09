@@ -1298,9 +1298,18 @@ function deskEntries({ waiting, cards, failed, open, snoozed, done, act, setSnoo
     }
   }
   for (const i of open) out.push(item(i, 'Inbox', { done: () => act.done(i), doneLabel: i.type === 'read' ? 'Mark read' : 'Done', snooze: () => setSnoozeFor(i.id) }))
-  for (const i of snoozed) out.push(item(i, 'Snoozed', { muted: true, unread: false, age: `back ${at(i.wake_at)}`, done: () => act.wake(i), doneLabel: 'Wake now' }))
+  for (const i of snoozed) out.push(item(i, 'Snoozed', { muted: true, unread: false, age: wakeShort(i.wake_at), ageTitle: `Back ${at(i.wake_at)}`, done: () => act.wake(i), doneLabel: 'Wake now' }))
   for (const i of done) out.push(item(i, 'Done', { muted: true, unread: false, done: () => act.reopen(i), doneLabel: 'Put back' }))
   return out
+}
+
+// A snoozed row's wake time in the narrow age column: "09:00" today, "Fri" this week, "Dec 12" later.
+function wakeShort(ts) {
+  const d = new Date(ts * 1000)
+  const now = new Date()
+  if (d.toDateString() === now.toDateString()) return hhmm(d)
+  if (d - now < 6 * 86400_000) return d.toLocaleDateString([], { weekday: 'short' })
+  return d.toLocaleDateString([], { month: 'short', day: 'numeric' })
 }
 
 function DeskRow({ e, current, leaving, onPick }) {
@@ -1322,7 +1331,7 @@ function DeskRow({ e, current, leaving, onPick }) {
           // The icon says the kind (Answer, Decide, Blocked…); hover it for the word.
           jsx('span', { className: 'ibx-icon', 'data-tone': e.tone, title: e.kind, children: jsx(Codicon, { name: e.icon }) }),
           jsx('span', { className: 'ibx-drow-title', children: e.title }),
-          jsx('span', { className: 'ibx-drow-age ibx-mono', children: e.age })
+          jsx('span', { className: 'ibx-drow-age ibx-mono', title: e.ageTitle, children: e.age })
         ]
       })
     })
@@ -1738,7 +1747,7 @@ const STYLES = `
 .ibx-drow-kind[data-tone=accent]{color:var(--ui-accent)}
 .ibx-drow-kind[data-tone=warn]{color:#D0A215}
 .ibx-drow-kind[data-tone=err]{color:var(--dt-destructive,#D14D41)}
-.ibx-drow-age{width:34px;flex-shrink:0;text-align:right;color:var(--ui-text-quaternary)}
+.ibx-drow-age{min-width:34px;flex-shrink:0;white-space:nowrap;text-align:right;color:var(--ui-text-quaternary)}
 .ibx-legend{display:flex;flex-wrap:wrap;gap:4px 12px;padding:8px 14px;flex-shrink:0;border-top:1px solid var(--ui-stroke-tertiary,var(--ui-stroke-secondary));font-size:11px;color:var(--ui-text-quaternary)}
 .ibx-hint{display:inline-flex;align-items:center;gap:3px}
 .ibx-hint>span:last-child{margin-left:2px}
