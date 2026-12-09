@@ -743,7 +743,7 @@ function TaskRow({ task, glitter, onCheck, onEnter, onRemoveEmpty, onSave, onMov
   })
 }
 
-function TasksSection() {
+function TasksSection({ emptyState = false } = {}) {
   const q = useTasks()
   const tasks = (q.data?.tasks || []).filter(t => !t.done)
   const [glitter, setGlitter] = useState(() => new Map()) // id -> 'on' | 'leave'
@@ -881,7 +881,16 @@ function TasksSection() {
     tools: q.isSuccess && jsx('span', { className: 'ibx-tools', children: jsx(IconButton, { label: 'New task', icon: 'add', onClick: openNew, onMouseDown: e => e.preventDefault() }) }),
     children: [
       q.data?.ok === false && jsx('div', { className: 'ibx-note', children: `Tasks: ${q.data.error}` }),
-      ...shown.map(t => jsx(TaskRow, { task: t, glitter: glitter.get(t.id), ...handlers }, t.id))
+      ...shown.map(t => jsx(TaskRow, { task: t, glitter: glitter.get(t.id), ...handlers }, t.id)),
+      // The page's tasks card has room for an empty state; the classic pane stays compact.
+      emptyState && q.isSuccess && !shown.length &&
+        jsxs('button', {
+          type: 'button',
+          className: 'ibx-well',
+          onClick: openNew,
+          onMouseDown: e => e.preventDefault(),
+          children: [jsx('span', { children: 'No open tasks.' }), jsx('span', { className: 'ibx-well-line', children: 'The well is still.' })]
+        }, 'well')
     ]
   })
 }
@@ -1543,7 +1552,7 @@ function InboxDesk() {
       jsxs('div', {
         className: 'ibx-desk-side',
         children: [
-          jsx('div', { className: 'ibx-card ibx-tasks-card', children: jsx(TasksSection, {}) }),
+          jsx('div', { className: 'ibx-card ibx-tasks-card', children: jsx(TasksSection, { emptyState: true }) }),
           jsx('div', {
             className: 'ibx-card ibx-preview-card',
             children: zero
@@ -1703,7 +1712,7 @@ const STYLES = `
 @keyframes ibx-glow{0%{filter:none}40%{filter:drop-shadow(0 0 8px color-mix(in srgb,var(--ui-accent) 55%,transparent))}100%{filter:none}}
 @keyframes ibx-spin{to{transform:rotate(360deg)}}
 @keyframes ibx-pulse{50%{opacity:.45}}
-.ibx-desk{position:relative;display:grid;grid-template-columns:minmax(340px,42%) minmax(0,1fr);height:100%;min-height:0;outline:none;font-size:13px;color:var(--ui-text-primary)}
+.ibx-desk{position:relative;display:grid;grid-template-columns:clamp(330px,27%,440px) minmax(0,1fr);height:100%;min-height:0;outline:none;font-size:13px;color:var(--ui-text-primary)}
 .ibx-desk-list{display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--ui-stroke-tertiary,var(--ui-stroke-secondary))}
 .ibx-desk-head{display:flex;align-items:center;gap:8px;height:48px;padding:0 10px 0 16px;flex-shrink:0}
 .ibx-desk-title{flex:1;display:flex;align-items:baseline;gap:8px;margin:0;font-size:15px;line-height:1}
@@ -1725,17 +1734,21 @@ const STYLES = `
 .ibx-drow-title{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-text-secondary)}
 .ibx-drow[data-unread] .ibx-drow-title{color:var(--ui-text-primary);font-weight:600}
 .ibx-drow[data-muted] .ibx-drow-title{color:var(--ui-text-tertiary)}
-.ibx-drow-kind{width:64px;flex-shrink:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;color:var(--ui-text-quaternary)}
+.ibx-drow-kind{width:52px;flex-shrink:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;color:var(--ui-text-quaternary)}
 .ibx-drow-kind[data-tone=accent]{color:var(--ui-accent)}
 .ibx-drow-kind[data-tone=warn]{color:#D0A215}
 .ibx-drow-kind[data-tone=err]{color:var(--dt-destructive,#D14D41)}
-.ibx-drow-age{width:44px;flex-shrink:0;text-align:right;color:var(--ui-text-quaternary)}
+.ibx-drow-age{width:34px;flex-shrink:0;text-align:right;color:var(--ui-text-quaternary)}
 .ibx-legend{display:flex;flex-wrap:wrap;gap:4px 12px;padding:8px 14px;flex-shrink:0;border-top:1px solid var(--ui-stroke-tertiary,var(--ui-stroke-secondary));font-size:11px;color:var(--ui-text-quaternary)}
 .ibx-hint{display:inline-flex;align-items:center;gap:3px}
 .ibx-hint>span:last-child{margin-left:2px}
 .ibx-desk-side{display:flex;flex-direction:column;gap:12px;min-height:0;padding:12px 16px 16px;overflow:auto}
 .ibx-card{border:1px solid var(--ui-stroke-tertiary,var(--ui-stroke-secondary));border-radius:10px;background:color-mix(in srgb,var(--ui-bg-elevated,transparent) 55%,transparent)}
-.ibx-tasks-card{flex-shrink:0;max-height:38%;overflow:auto;padding:2px 6px 6px}
+.ibx-tasks-card{display:flex;flex-direction:column;flex-shrink:0;min-height:168px;max-height:40%;overflow:auto;padding:2px 6px 6px}
+.ibx-tasks-card>.ibx-section{flex:1}
+.ibx-well{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:110px;border-radius:7px;font-size:12px;color:var(--ui-text-tertiary);cursor:text;transition:background 150ms ${EASE}}
+.ibx-well:hover{background:color-mix(in srgb,var(--chrome-action-hover) 50%,transparent)}
+.ibx-well-line{font-family:'Victor Mono Title',var(--font-mono,monospace);color:var(--ui-text-quaternary)}
 .ibx-tasks-card .ibx-section-bar{margin-top:2px}
 .ibx-preview-card{flex:1;min-height:200px;overflow:auto}
 .ibx-preview{display:flex;flex-direction:column;gap:14px;padding:16px 20px 24px;max-width:78ch}
