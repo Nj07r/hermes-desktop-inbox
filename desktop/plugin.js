@@ -17,6 +17,8 @@ import {
   DropdownMenuTrigger,
   haptic,
   host,
+  Kbd,
+  MessageTextContent,
   queryClient,
   ROUTES_AREA,
   ScrollArea,
@@ -38,10 +40,13 @@ const LEAVE_MS = 200
 const BUILTIN_TYPES = {
   read: { label: 'Read', icon: 'book' },
   answer: { label: 'Answer', icon: 'comment' },
-  decide: { label: 'Decide', icon: 'law' },
+  decide: { label: 'Decide', icon: 'git-merge' },
   do: { label: 'Do', icon: 'checklist' }
 }
 let TYPES = BUILTIN_TYPES
+// The redesign draws icons from a pixel set; 'law' has no pixel twin and renders as a thin slash.
+const ICON_ALIAS = { law: 'git-merge' }
+const withIcons = types => Object.fromEntries(Object.entries(types).map(([k, t]) => [k, { ...t, icon: ICON_ALIAS[t.icon] || t.icon }]))
 
 let pluginCtx = null
 
@@ -285,7 +290,7 @@ function IconButton({ label, icon, onClick, tone, ...rest }) {
   })
 }
 
-function SnoozeMenu({ item, open, onOpenChange, onPick, onClosed }) {
+function SnoozeMenu({ item, open, onOpenChange, onPick, onClosed, label }) {
   const opts = open ? snoozeOptions() : []
   return jsxs(DropdownMenu, {
     open,
@@ -298,11 +303,11 @@ function SnoozeMenu({ item, open, onOpenChange, onPick, onClosed }) {
           type: 'button',
           'aria-label': 'Snooze',
           title: 'Snooze (s)',
-          className: 'ibx-btn',
+          className: label ? 'ibx-pbtn' : 'ibx-btn',
           'data-open': open || undefined,
           tabIndex: -1,
           onClick: e => e.stopPropagation(),
-          children: jsx(Codicon, { name: 'clock' })
+          children: label ? [jsx(Codicon, { name: 'clock' }, 'i'), 'Snooze', jsx(Kbd, { children: 's' }, 'k')] : jsx(Codicon, { name: 'clock' })
         })
       }),
       jsx(DropdownMenuContent, {
@@ -894,7 +899,7 @@ function InboxPane() {
   const rootRef = useRef(null)
 
   const q = useItems(showDone)
-  if (q.data?.ui?.types) TYPES = { ...BUILTIN_TYPES, ...q.data.ui.types }
+  if (q.data?.ui?.types) TYPES = withIcons({ ...BUILTIN_TYPES, ...q.data.ui.types })
   if (Number.isInteger(q.data?.ui?.morning_hour) && Number.isInteger(q.data?.ui?.evening_hour)) {
     HOURS = { morning: q.data.ui.morning_hour, evening: q.data.ui.evening_hour }
   }
@@ -1225,9 +1230,338 @@ function InboxWatcher() {
   return null
 }
 
-// The Inbox as a page (redesign rail button): the pane's list in a readable column.
+// ── the page (redesign): a triage desk ───────────────────────────────────
+//
+// Modeled on T3 Code's inbox: a dense queue on the left (one line per row, the current row
+// marked by an accent edge), a reading pane on the right with the ask, Hermes's latest words
+// and the actions, and the keys that work right now in a footer. Open Tasks is its own card
+// above the reading pane. The classic right pane keeps InboxPane.
+
+const FILTERS = [
+  { id: 'all', label: 'All' },
+  { id: 'needs', label: 'Needs you' },
+  { id: 'answer', label: 'Answer' },
+  { id: 'decide', label: 'Decide' },
+  { id: 'do', label: 'Do' },
+  { id: 'read', label: 'Read' }
+]
+
+function deskEntries({ waiting, cards, failed, open, snoozed, done, act, setSnoozeFor }) {
+  const out = []
+  for (const s of waiting) {
+    out.push({
+      key: `w:${s.id}`, group: 'Needs you', filter: 'needs', icon: 'comment-discussion', tone: 'warn',
+      title: s.title || 'Untitled chat', kind: 'Waiting', kindTone: 'warn', age: ago(s.last_active), unread: true,
+      ask: 'A chat is waiting for your answer.', latest: s.preview || '', meta: 'Live chat',
+      open: () => openChat(s.session_key || s.id)
+    })
+  }
+  for (const c of cards) {
+    const kind = c.status === 'triage' ? 'Triage' : 'Blocked'
+    out.push({
+      key: cardKey(c), group: 'Needs you', filter: 'needs', icon: 'project', tone: 'warn',
+      title: c.title, kind, kindTone: 'warn', age: ago(c.since), unread: true,
+      ask: c.reason || `${kind} Kanban card.`, meta: `Kanban · ${c.board} · ${c.id}`,
+      open: () => (c.chat_id ? openChat(c.chat_id) : host.navigate('/kanban')),
+      done: () => act.archiveCard(c), doneLabel: 'Archive card'
+    })
+  }
+  for (const j of failed) {
+    out.push({
+      key: `f:${j.id}`, group: 'Needs you', filter: 'needs', icon: 'warning', tone: 'err',
+      title: `${j.name} failed`, kind: 'Failed', kindTone: 'err', age: ago(j.at), unread: true,
+      ask: j.error || j.status || 'The cron job failed.', meta: 'Cron job',
+      open: async () => {
+        const res = await post('/file-failure', { name: j.name })
+        if (res?.ok && res.id) openChat(res.id)
+      },
+      openLabel: 'Open a fix'
+    })
+  }
+  const item = (i, group, extra) => {
+    const t = TYPES[i.type] || TYPES.read
+    const replies = i.replies ? ` · ${i.replies} ${i.replies === 1 ? 'reply' : 'replies'}` : ''
+    return {
+      key: i.id, group, filter: i.type, icon: t.icon, title: cleanTitle(i.title), kind: t.label,
+      age: ago(i.started_at), unread: i.unread, item: i,
+      ask: i.ask, latest: i.latest, meta: `${t.label}${i.source ? ` · from ${i.source}` : ''}${replies}`,
+      open: () => openChat(i.id), ...extra
+    }
+  }
+  for (const i of open) out.push(item(i, 'Inbox', { done: () => act.done(i), doneLabel: i.type === 'read' ? 'Mark read' : 'Done', snooze: () => setSnoozeFor(i.id) }))
+  for (const i of snoozed) out.push(item(i, 'Snoozed', { muted: true, unread: false, age: `back ${at(i.wake_at)}`, done: () => act.wake(i), doneLabel: 'Wake now' }))
+  for (const i of done) out.push(item(i, 'Done', { muted: true, unread: false, done: () => act.reopen(i), doneLabel: 'Put back' }))
+  return out
+}
+
+function DeskRow({ e, current, leaving, onPick }) {
+  return jsx('div', {
+    className: 'ibx-collapse',
+    'data-leaving': leaving || undefined,
+    children: jsx('div', {
+      children: jsxs('div', {
+        role: 'option',
+        'aria-selected': current,
+        'data-row': e.key,
+        'data-current': current || undefined,
+        'data-unread': e.unread || undefined,
+        'data-muted': e.muted || undefined,
+        className: 'ibx-drow',
+        onClick: () => onPick(e.key),
+        onDoubleClick: () => e.open(),
+        children: [
+          jsx('span', { className: 'ibx-icon', 'data-tone': e.tone, children: jsx(Codicon, { name: e.icon }) }),
+          jsx('span', { className: 'ibx-drow-title', children: e.title }),
+          jsx('span', { className: 'ibx-drow-kind', 'data-tone': e.kindTone, children: e.kind }),
+          jsx('span', { className: 'ibx-drow-age ibx-mono', children: e.age })
+        ]
+      })
+    })
+  })
+}
+
+function Keys({ keys, children }) {
+  return jsxs('span', { className: 'ibx-hint', children: [...keys.map(k => jsx(Kbd, { children: k }, k)), jsx('span', { children })] })
+}
+
+function DeskPreview({ e, nav, act }) {
+  if (!e) return null
+  const i = e.item
+  return jsxs('article', {
+    className: 'ibx-preview',
+    children: [
+      jsxs('header', {
+        className: 'ibx-preview-head',
+        children: [
+          jsx('span', { className: 'ibx-icon ibx-preview-icon', 'data-tone': e.tone, children: jsx(Codicon, { name: e.icon }) }),
+          jsxs('div', {
+            className: 'ibx-preview-titles',
+            children: [
+              jsx('h2', { className: 'ibx-preview-title', children: e.title }),
+              jsxs('p', { className: 'ibx-preview-meta', children: [e.meta, e.age && ` · ${e.age}`] })
+            ]
+          })
+        ]
+      }),
+      jsxs('div', {
+        className: 'ibx-preview-actions',
+        children: [
+          jsxs('button', { type: 'button', className: 'ibx-pbtn', 'data-primary': '', onClick: () => (tap(), e.open()), children: [jsx(Codicon, { name: 'comment' }), e.openLabel || 'Open chat', jsx(Kbd, { children: '↵' })] }),
+          e.done && jsxs('button', { type: 'button', className: 'ibx-pbtn', onClick: () => e.done(), children: [jsx(Codicon, { name: 'check' }), e.doneLabel, jsx(Kbd, { children: 'e' })] }),
+          i && e.snooze && jsx(SnoozeMenu, { item: i, open: nav.snoozeFor === i.id, onOpenChange: o => nav.setSnoozeFor(o ? i.id : null), onPick: act.snooze, onClosed: () => nav.focus(), label: true })
+        ]
+      }),
+      e.ask && jsx('div', { className: 'ibx-ask', children: e.ask }),
+      e.latest && jsxs('section', {
+        className: 'ibx-latest',
+        children: [
+          jsx('div', { className: 'ibx-latest-label', children: i ? 'Latest in the chat' : 'Preview' }),
+          jsx('div', { className: 'ibx-latest-body', children: jsx(MessageTextContent, { text: e.latest, media: false }) })
+        ]
+      })
+    ]
+  })
+}
+
+function InboxDesk() {
+  const [filter, setFilter] = useState('all')
+  const [showDone, setShowDone] = useState(false)
+  const [sel, setSel] = useState(null)
+  const [snoozeFor, setSnoozeFor] = useState(null)
+  const [leaving, setLeaving] = useState(() => new Set())
+  const [celebrate, setCelebrate] = useState(false)
+  const rootRef = useRef(null)
+  const listRef = useRef(null)
+
+  const q = useItems(showDone)
+  if (q.data?.ui?.types) TYPES = withIcons({ ...BUILTIN_TYPES, ...q.data.ui.types })
+  if (Number.isInteger(q.data?.ui?.morning_hour) && Number.isInteger(q.data?.ui?.evening_hour)) {
+    HOURS = { morning: q.data.ui.morning_hour, evening: q.data.ui.evening_hour }
+  }
+  const waiting = useWaiting().data || []
+  const all = q.data?.items || []
+  const byNew = (a, b) => (b.unread - a.unread) || (b.started_at || 0) - (a.started_at || 0)
+  const open = all.filter(i => !i.done && !i.wake_at).sort(byNew)
+  const snoozed = all.filter(i => i.wake_at && !i.done).sort((a, b) => a.wake_at - b.wake_at)
+  const done = all.filter(i => i.done).sort((a, b) => (b.started_at || 0) - (a.started_at || 0))
+  const failed = q.data?.failed_jobs || []
+  const cards = (q.data?.cards || []).filter(c => !pendingCards.has(cardKey(c)))
+
+  const actedAt = useRef(0)
+  const leave = useCallback((key, apply) => {
+    actedAt.current = Date.now()
+    setLeaving(s => new Set(s).add(key))
+    setTimeout(() => {
+      apply()
+      setLeaving(s => {
+        const n = new Set(s)
+        n.delete(key)
+        return n
+      })
+    }, LEAVE_MS)
+  }, [])
+  const act = useRef(null)
+  act.current ??= makeActions(leave)
+
+  const entries = deskEntries({ waiting, cards, failed, open, snoozed, done, act: act.current, setSnoozeFor })
+  const counts = Object.fromEntries(FILTERS.map(f => [f.id, entries.filter(e => !e.muted && (f.id === 'all' || e.filter === f.id)).length]))
+  const shown = entries.filter(e => filter === 'all' || e.filter === filter)
+  const tabs = FILTERS.filter(f => f.id === 'all' || counts[f.id] > 0 || filter === f.id)
+  const order = shown.filter(e => !leaving.has(e.key))
+  const live = entries.filter(e => !e.muted).length
+  const zero = q.isSuccess && q.data?.ok !== false && live === 0
+
+  const prevLive = useRef(null)
+  useEffect(() => {
+    if (!q.isSuccess) return
+    if (prevLive.current > 0 && live === 0) setCelebrate(true)
+    if (live > 0) setCelebrate(false)
+    prevLive.current = live
+  }, [q.isSuccess, live])
+
+  // Keep a current row: the first one at start, the one that took its place when a row leaves.
+  const selIndex = order.findIndex(e => e.key === sel)
+  const lastIndex = useRef(0)
+  if (selIndex >= 0) lastIndex.current = selIndex
+  useEffect(() => {
+    if (selIndex < 0 && order.length && !leaving.has(sel)) setSel(order[Math.min(lastIndex.current, order.length - 1)].key)
+  })
+  const current = order.find(e => e.key === sel) || null
+
+  const scrollTo = key => requestAnimationFrame(() => listRef.current?.querySelector(`[data-row="${CSS.escape(key)}"]`)?.scrollIntoView({ block: 'nearest' }))
+  const focus = () => rootRef.current?.focus({ preventScroll: true })
+  const pick = key => {
+    setSel(key)
+    scrollTo(key)
+    focus()
+  }
+  useEffect(() => {
+    focus()
+  }, [])
+
+  const undo = () => {
+    const key = runUndo()
+    if (key) requestAnimationFrame(() => pick(key))
+    return key
+  }
+
+  const onKeyDown = e => {
+    if (e.target.closest?.('input, textarea, [contenteditable=true], [role=menu]')) return
+    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'z' && undo() != null) e.preventDefault()
+      return
+    }
+    const i = order.findIndex(r => r.key === sel)
+    const move = d => order.length && pick(order[i < 0 ? 0 : Math.max(0, Math.min(order.length - 1, i + d))].key)
+    const k = e.key
+    if (k === 'j' || k === 'ArrowDown') move(1)
+    else if (k === 'k' || k === 'ArrowUp') move(-1)
+    else if ((k === 'Enter' || k === 'o') && current) (tap(), current.open())
+    else if (k === 'e' && current?.done) current.done()
+    else if (k === 's' && current?.snooze) current.snooze()
+    else if (k === 'z') undo()
+    else if (/^[1-9]$/.test(k) && tabs[Number(k) - 1]) setFilter(tabs[Number(k) - 1].id)
+    else return
+    e.preventDefault()
+  }
+
+  const nav = { snoozeFor, setSnoozeFor, focus }
+  let lastGroup = null
+
+  return jsxs('div', {
+    ref: rootRef,
+    className: 'ibx-desk',
+    tabIndex: -1,
+    onKeyDown,
+    onFocus: () => rootRef.current?.setAttribute('data-overlay-surface', ''),
+    onBlur: e => !rootRef.current?.contains(e.relatedTarget) && rootRef.current?.removeAttribute('data-overlay-surface'),
+    children: [
+      jsxs('div', {
+        className: 'ibx-desk-list',
+        children: [
+          jsxs('header', {
+            className: 'ibx-desk-head',
+            children: [
+              jsxs('h1', { className: 'ibx-desk-title', children: ['Inbox', live > 0 && jsx('span', { className: 'ibx-desk-count', children: live })] }),
+              jsx(IconButton, { label: 'Refresh', icon: 'refresh', 'data-spin': q.isFetching || undefined, onClick: () => (tap(), refresh()) })
+            ]
+          }),
+          jsx('div', {
+            className: 'ibx-filters',
+            role: 'tablist',
+            children: tabs.map(f =>
+              jsxs('button', {
+                type: 'button',
+                role: 'tab',
+                'aria-selected': filter === f.id,
+                className: 'ibx-filter',
+                onClick: () => (tap(), setFilter(f.id), focus()),
+                children: [f.label, counts[f.id] > 0 && jsx('span', { className: 'ibx-mono', children: counts[f.id] })]
+              }, f.id)
+            )
+          }),
+          jsx(ScrollArea, {
+            className: 'min-h-0 flex-1',
+            children: jsxs('div', {
+              ref: listRef,
+              role: 'listbox',
+              'aria-label': 'Inbox',
+              className: 'ibx-dlist',
+              children: [
+                q.isPending && jsx('div', { className: 'ibx-skeleton', children: [0, 1, 2, 3, 4].map(k => jsx('div', {}, k)) }),
+                q.data?.ok === false && jsx('div', { className: 'ibx-note', children: `Backend error: ${q.data.error}` }),
+                q.isError && !q.data && jsx('div', { className: 'ibx-note', children: 'Inbox backend unreachable. Is desktop-inbox enabled?' }),
+                ...shown.flatMap(e => {
+                  const head = e.group !== lastGroup && jsx('div', { className: 'ibx-dgroup', children: e.group }, `g:${e.group}`)
+                  lastGroup = e.group
+                  return [head, jsx(DeskRow, { e, current: e.key === sel, leaving: leaving.has(e.key), onPick: pick }, e.key)]
+                }),
+                q.isSuccess && !shown.some(e => !e.muted) && filter !== 'all' && jsx('div', { className: 'ibx-note', children: 'Nothing of this kind waits on you.' }),
+                q.isSuccess && jsxs('button', {
+                  type: 'button',
+                  className: 'ibx-dgroup ibx-dgroup-toggle',
+                  'aria-expanded': showDone,
+                  onClick: () => (tap(), setShowDone(v => !v)),
+                  children: [jsx(Codicon, { name: 'chevron-right', className: 'ibx-caret' }), `Done, last ${q.data?.ui?.done_days ?? 7} days`]
+                })
+              ]
+            })
+          }),
+          jsxs('footer', {
+            className: 'ibx-legend',
+            children: [
+              jsx(Keys, { keys: ['j', 'k'], children: 'move' }),
+              current && jsx(Keys, { keys: ['↵'], children: 'open' }),
+              current?.done && jsx(Keys, { keys: ['e'], children: (current.doneLabel || 'done').toLowerCase() }),
+              current?.snooze && jsx(Keys, { keys: ['s'], children: 'snooze' }),
+              tabs.length > 1 && jsx(Keys, { keys: [`1–${tabs.length}`], children: 'filter' }),
+              jsx(Keys, { keys: ['z'], children: 'undo' })
+            ]
+          })
+        ]
+      }),
+      jsxs('div', {
+        className: 'ibx-desk-side',
+        children: [
+          jsx('div', { className: 'ibx-card ibx-tasks-card', children: jsx(TasksSection, {}) }),
+          jsx('div', {
+            className: 'ibx-card ibx-preview-card',
+            children: zero
+              ? jsx(InboxZero, { celebrate, ui: q.data?.ui })
+              : current
+                ? jsx(DeskPreview, { e: current, nav, act: act.current }, current.key)
+                : q.isSuccess && jsx('div', { className: 'ibx-note', children: 'Pick a row to read it here.' })
+          })
+        ]
+      }),
+      jsx(UndoToast, { onUndo: undo })
+    ]
+  })
+}
+
+// The Inbox as a page (redesign rail button).
 function InboxPage() {
-  return jsx('div', { className: 'ibx-page', children: jsx('div', { className: 'ibx-page-col', children: jsx(InboxPane, {}) }) })
+  return jsx(InboxDesk, {})
 }
 
 // Statusbar chip (classic).
@@ -1369,7 +1703,60 @@ const STYLES = `
 @keyframes ibx-glow{0%{filter:none}40%{filter:drop-shadow(0 0 8px color-mix(in srgb,var(--ui-accent) 55%,transparent))}100%{filter:none}}
 @keyframes ibx-spin{to{transform:rotate(360deg)}}
 @keyframes ibx-pulse{50%{opacity:.45}}
-@media (prefers-reduced-motion:reduce){.ibx-pane *,.ibx-chip{animation:none!important;transition:none!important}}
+.ibx-desk{position:relative;display:grid;grid-template-columns:minmax(340px,42%) minmax(0,1fr);height:100%;min-height:0;outline:none;font-size:13px;color:var(--ui-text-primary)}
+.ibx-desk-list{display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--ui-stroke-tertiary,var(--ui-stroke-secondary))}
+.ibx-desk-head{display:flex;align-items:center;gap:8px;height:48px;padding:0 10px 0 16px;flex-shrink:0}
+.ibx-desk-title{flex:1;display:flex;align-items:baseline;gap:8px;margin:0;font-size:15px;line-height:1}
+.ibx-desk-count{font-family:var(--font-mono,monospace);font-size:12px;font-weight:400;font-style:normal;color:var(--ui-accent)}
+.ibx-filters{display:flex;gap:2px;padding:0 10px 8px 12px;flex-shrink:0;overflow-x:auto;scrollbar-width:none;border-bottom:1px solid var(--ui-stroke-tertiary,var(--ui-stroke-secondary))}
+.ibx-filter{display:inline-flex;align-items:baseline;gap:5px;height:24px;padding:0 8px;border-radius:6px;font-size:12px;white-space:nowrap;color:var(--ui-text-tertiary);transition:background 150ms ${EASE},color 150ms ${EASE}}
+.ibx-filter:hover{color:var(--ui-text-primary);background:var(--chrome-action-hover)}
+.ibx-filter[aria-selected=true]{color:var(--ui-text-primary);background:var(--chrome-action-hover);box-shadow:inset 0 -1.5px 0 var(--ui-accent)}
+.ibx-filter .ibx-mono{font-size:10.5px;color:var(--ui-text-quaternary)}
+.ibx-dlist{display:flex;flex-direction:column;padding:4px 0 56px}
+.ibx-dgroup{display:flex;align-items:center;gap:4px;height:28px;padding:8px 16px 0;font-size:11px;color:var(--ui-text-quaternary);user-select:none}
+.ibx-dgroup-toggle{width:100%;margin-top:6px;text-align:left;cursor:pointer;padding-left:12px}
+.ibx-dgroup-toggle:hover{color:var(--ui-text-secondary)}
+.ibx-dgroup-toggle[aria-expanded=true] .ibx-caret{transform:rotate(90deg)}
+.ibx-drow{display:flex;align-items:center;gap:10px;height:32px;padding:0 14px 0 12px;border-left:2px solid transparent;cursor:pointer;transition:background 120ms ${EASE}}
+.ibx-drow:hover{background:color-mix(in srgb,var(--chrome-action-hover) 60%,transparent)}
+.ibx-drow[data-current]{background:var(--chrome-action-hover);border-left-color:var(--ui-accent)}
+.ibx-drow .ibx-icon{height:16px}
+.ibx-drow-title{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-text-secondary)}
+.ibx-drow[data-unread] .ibx-drow-title{color:var(--ui-text-primary);font-weight:600}
+.ibx-drow[data-muted] .ibx-drow-title{color:var(--ui-text-tertiary)}
+.ibx-drow-kind{width:64px;flex-shrink:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;color:var(--ui-text-quaternary)}
+.ibx-drow-kind[data-tone=accent]{color:var(--ui-accent)}
+.ibx-drow-kind[data-tone=warn]{color:#D0A215}
+.ibx-drow-kind[data-tone=err]{color:var(--dt-destructive,#D14D41)}
+.ibx-drow-age{width:44px;flex-shrink:0;text-align:right;color:var(--ui-text-quaternary)}
+.ibx-legend{display:flex;flex-wrap:wrap;gap:4px 12px;padding:8px 14px;flex-shrink:0;border-top:1px solid var(--ui-stroke-tertiary,var(--ui-stroke-secondary));font-size:11px;color:var(--ui-text-quaternary)}
+.ibx-hint{display:inline-flex;align-items:center;gap:3px}
+.ibx-hint>span:last-child{margin-left:2px}
+.ibx-desk-side{display:flex;flex-direction:column;gap:12px;min-height:0;padding:12px 16px 16px;overflow:auto}
+.ibx-card{border:1px solid var(--ui-stroke-tertiary,var(--ui-stroke-secondary));border-radius:10px;background:color-mix(in srgb,var(--ui-bg-elevated,transparent) 55%,transparent)}
+.ibx-tasks-card{flex-shrink:0;max-height:38%;overflow:auto;padding:2px 6px 6px}
+.ibx-tasks-card .ibx-section-bar{margin-top:2px}
+.ibx-preview-card{flex:1;min-height:200px;overflow:auto}
+.ibx-preview{display:flex;flex-direction:column;gap:14px;padding:16px 20px 24px;max-width:78ch}
+.ibx-preview-head{display:flex;align-items:flex-start;gap:10px}
+.ibx-preview-icon{margin-top:3px;font-size:16px}
+.ibx-preview-titles{min-width:0;flex:1}
+.ibx-preview-title{margin:0;font-size:17px;line-height:1.3;overflow-wrap:anywhere}
+.ibx-preview-meta{margin:4px 0 0;font-size:12px;color:var(--ui-text-tertiary)}
+.ibx-preview-actions{display:flex;flex-wrap:wrap;gap:6px}
+.ibx-pbtn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 6px 0 9px;border-radius:7px;font-size:12px;color:var(--ui-text-secondary);border:1px solid var(--ui-stroke-secondary);transition:background 150ms ${EASE},color 150ms ${EASE},transform 120ms ${EASE}}
+.ibx-pbtn:hover,.ibx-pbtn[data-open]{background:var(--chrome-action-hover);color:var(--ui-text-primary)}
+.ibx-pbtn:active{transform:scale(.97)}
+.ibx-pbtn[data-primary]{background:var(--ui-accent);border-color:var(--ui-accent);color:var(--ui-bg-elevated,#100F0F)}
+.ibx-pbtn[data-primary]:hover{background:color-mix(in srgb,var(--ui-accent) 88%,white)}
+.ibx-pbtn [data-slot=kbd],.ibx-pbtn kbd{margin-left:2px;opacity:.75}
+.ibx-ask{padding:10px 14px;border-left:2px solid var(--ui-accent);border-radius:0 8px 8px 0;background:color-mix(in srgb,var(--ui-accent) 8%,transparent);font-size:14px;line-height:1.5;overflow-wrap:anywhere}
+.ibx-latest{display:flex;flex-direction:column;gap:6px}
+.ibx-latest-label{font-size:11px;color:var(--ui-text-quaternary)}
+.ibx-latest-body{font-size:13px;line-height:1.6;color:var(--ui-text-secondary)}
+@media (max-width:860px){.ibx-desk{grid-template-columns:1fr}.ibx-desk-side{display:none}}
+@media (prefers-reduced-motion:reduce){.ibx-desk *,.ibx-pane *,.ibx-chip{animation:none!important;transition:none!important}}
 `
 
 export default {
