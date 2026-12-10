@@ -109,7 +109,20 @@ class BriefTests(unittest.TestCase):
         self.assertEqual(core.parse_brief(text)["ask"], "Three PRs wait for your review.")
 
     def test_no_ask(self):
-        self.assertEqual(core.parse_brief("plain text"), {"source": "", "ask": ""})
+        self.assertEqual(core.parse_brief("plain text"), {"source": "", "ask": "", "recommend": ""})
+
+    def test_recommend_is_read_and_left_out_of_latest(self):
+        text = ("_📥 From `sokkva` · ⚖️ Decide_\n\nUpgrade or wait?\n\n_I'd go with: wait a week_"
+                "\n\n---\n**Upgrade now or wait?**")
+        self.assertEqual(core.parse_brief(text)["recommend"], "wait a week")
+        latest = core.latest_text(text)
+        self.assertNotIn("go with", latest)
+        self.assertIn("Upgrade or wait?", latest)
+
+    def test_seed_names_the_recommendation(self):
+        with with_settings(user_name="Ada"):
+            seed = core.seed_text("decide", "⚖️ Upgrade · Nov 10", "job", "Body.", "", "wait a week")
+        self.assertIn('The recommended answer is "wait a week"', seed)
 
     def test_parse_type_uses_custom_types(self):
         with with_settings(types={"pay": {"emoji": "💳"}}):

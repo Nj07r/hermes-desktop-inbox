@@ -54,6 +54,16 @@ const rest = (path, opts) => pluginCtx.rest(path, opts)
 const fetchItems = all => rest(`/items?all=${all ? 1 : 0}`)
 const refresh = () => queryClient.invalidateQueries({ queryKey: [ID] })
 const openChat = id => id && host.openSession(id, { intent: 'tab' })
+// A Decide item's recommended answer, sent in its chat as if typed: open the chat, then submit as
+// soon as its composer is on screen. If it never shows, the answer waits as a draft instead.
+async function answerWith(id, text) {
+  await host.openSession(id, { intent: 'tab' })
+  for (let i = 0; i < 40; i++) {
+    if (host.composer?.submit(id, text)) return
+    await new Promise(r => setTimeout(r, 100))
+  }
+  await host.composer?.setDraft(id, text)
+}
 const tap = () => haptic('tap')
 
 // Hermes 1.0 redesign (<html data-shell="portal">): no status bar and no right pane strip by
@@ -1029,6 +1039,7 @@ function InboxPane() {
       if (row.click) rootRef.current?.querySelector(`[data-row="${CSS.escape(row.key)}"]`)?.click()
       else row.open?.()
     } else if (k === 'e' && row?.done) row.done()
+    else if (k === 'g' && row?.recommend) row.go()
     else if (k === 's' && row?.snooze) row.snooze()
     else if (k === 'z') undo()
     else if (k === 'Escape') rootRef.current?.focus()
@@ -1293,7 +1304,7 @@ function deskEntries({ waiting, cards, failed, open, snoozed, done, act, setSnoo
     return {
       key: i.id, group, filter: i.type, icon: t.icon, title: cleanTitle(i.title), kind: t.label,
       age: ago(i.started_at), unread: i.unread, item: i,
-      ask: i.ask, latest: i.latest, meta: `${t.label}${i.source ? ` · from ${i.source}` : ''}${replies}`,
+      ask: i.ask, latest: i.latest, recommend: !i.done && i.recommend, go: () => answerWith(i.id, `Go with: ${i.recommend}`), meta: `${t.label}${i.source ? ` · from ${i.source}` : ''}${replies}`,
       open: () => openChat(i.id), ...extra
     }
   }
@@ -1364,7 +1375,8 @@ function DeskPreview({ e, nav, act }) {
       jsxs('div', {
         className: 'ibx-preview-actions',
         children: [
-          jsxs('button', { type: 'button', className: 'ibx-pbtn', 'data-primary': '', onClick: () => (tap(), e.open()), children: [jsx(Codicon, { name: 'comment' }), e.openLabel || 'Open chat', jsx(Kbd, { children: '↵' })] }),
+          e.recommend && jsxs('button', { type: 'button', className: 'ibx-pbtn ibx-go', 'data-primary': '', title: `Answer "Go with: ${e.recommend}" in the chat`, onClick: () => (tap(), e.go()), children: [jsx(Codicon, { name: 'check' }), jsx('span', { className: 'ibx-go-text', children: `Go with: ${e.recommend}` }), jsx(Kbd, { children: 'g' })] }),
+          jsxs('button', { type: 'button', className: 'ibx-pbtn', 'data-primary': e.recommend ? undefined : '', onClick: () => (tap(), e.open()), children: [jsx(Codicon, { name: 'comment' }), e.openLabel || 'Open chat', jsx(Kbd, { children: '↵' })] }),
           e.done && jsxs('button', { type: 'button', className: 'ibx-pbtn', onClick: () => e.done(), children: [jsx(Codicon, { name: 'check' }), e.doneLabel, jsx(Kbd, { children: 'e' })] }),
           i && e.snooze && jsx(SnoozeMenu, { item: i, open: nav.snoozeFor === i.id, onOpenChange: o => nav.setSnoozeFor(o ? i.id : null), onPick: act.snooze, onClosed: () => nav.focus(), label: true })
         ]
@@ -1773,6 +1785,7 @@ const STYLES = `
 .ibx-pbtn[data-primary]{background:var(--ui-accent);border-color:var(--ui-accent);color:var(--ui-bg-elevated,#100F0F)}
 .ibx-pbtn[data-primary]:hover{background:color-mix(in srgb,var(--ui-accent) 88%,white)}
 .ibx-pbtn [data-slot=kbd],.ibx-pbtn kbd{margin-left:2px;opacity:.75}
+.ibx-go{max-width:100%}.ibx-go-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:28ch}
 .ibx-ask{padding:10px 14px;border-left:2px solid var(--ui-accent);border-radius:0 8px 8px 0;background:color-mix(in srgb,var(--ui-accent) 8%,transparent);font-size:14px;line-height:1.5;overflow-wrap:anywhere}
 .ibx-latest{display:flex;flex-direction:column;gap:6px}
 .ibx-latest-label{font-size:11px;color:var(--ui-text-quaternary)}

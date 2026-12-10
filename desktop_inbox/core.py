@@ -163,6 +163,7 @@ def list_items(include_done: bool = False, done_days: int | None = None) -> list
             "source": brief.get("source", ""),
             "ask": brief.get("ask", ""),
             "latest": brief.get("latest", ""),
+            "recommend": brief.get("recommend", ""),
             "replies": brief.get("replies", 0),
         })
     return out
@@ -170,6 +171,8 @@ def list_items(include_done: bool = False, done_days: int | None = None) -> list
 
 # The presented first reply reads: _📥 From `job` · 📖 Read_ ... --- **<ask>**
 _SOURCE_RE = re.compile(r"From `([^`]+)`")
+# A Decide item filed with --recommend carries the filer's pick as its own line above the ask.
+_REC_RE = re.compile(r"\n_I'd go with: (.+?)_[ \t]*(?=\n)")
 _ASK_RE = re.compile(r"\n---\s*\n\*\*(.+?)\*\*\s*$", re.S)
 # Closing boilerplate the pane does not need ('Say "read" when you are done.'). Only a whole
 # closing sentence that STARTS with Say / Tell me; an instruction that ends in 'and say "done"'
@@ -184,7 +187,9 @@ def parse_brief(text: str) -> dict:
     m = _ASK_RE.search(text)
     ask = " ".join((m.group(1) if m else "").split())
     trimmed = _CLOSER_RE.sub("", ask).strip()
-    return {"source": src.group(1) if src else "", "ask": (trimmed if len(trimmed) >= 12 else ask)[:280]}
+    rec = _REC_RE.search(text)
+    return {"source": src.group(1) if src else "", "ask": (trimmed if len(trimmed) >= 12 else ask)[:280],
+            "recommend": rec.group(1).strip() if rec else ""}
 
 
 _HEADER_RE = re.compile(r"^\s*_📥 From `[^`]+`[^\n]*_\s*\n")
@@ -195,7 +200,7 @@ def latest_text(text: str) -> str:
     """Hermes's latest message for the reading pane: without the filing header line and the
     closing ask block (the page shows the ask on its own), capped at LATEST_MAX characters."""
     text = _HEADER_RE.sub("", str(text or ""), count=1)
-    text = _ASK_RE.sub("", text).strip()
+    text = _REC_RE.sub("", _ASK_RE.sub("", text)).strip()
     return text if len(text) <= LATEST_MAX else text[:LATEST_MAX].rstrip() + " …"
 
 
@@ -517,7 +522,7 @@ def reopen(ref: str | None) -> dict:
     return {"id": sid, "title": row["title"], "done": False}
 
 
-def seed_text(kind: str, title: str, source: str, body: str, reply_notes: str) -> str:
+def seed_text(kind: str, title: str, source: str, body: str, reply_notes: str, recommend: str = "") -> str:
     spec = settings.types()[kind]
     user = settings.user_name()
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -525,6 +530,9 @@ def seed_text(kind: str, title: str, source: str, body: str, reply_notes: str) -
     notes = "".join(f"\n- {ln.strip().lstrip('-').strip()}" for ln in reply_notes.splitlines() if ln.strip())
     style = str(settings.get("reply_style", "") or "").strip()
     style_line = f"\n- Style: {style}" if style else ""
+    if recommend:
+        notes += (f'\n- The recommended answer is "{recommend}". When {user} replies "go", "yes", "go with that" '
+                  f'or "Go with: {recommend}", that is the choice: act on it.')
     return f"""📥 **Inbox item** · {spec['emoji']} {spec['label']} · from `{source}` · {stamp}
 
 {body.strip()}
@@ -553,7 +561,7 @@ def _clean_env() -> dict:
     return env
 
 
-def present(sid: str, kind: str, source: str, body: str, store=None) -> bool:
+def present(sid: str, kind: str, source: str, body: str, store=None, recommend: str = "") -> bool:
     """Make the conversation read like Hermes started it.
 
     `hermes chat` stores the seed (instructions + content) as the first USER message, which
@@ -564,7 +572,7 @@ def present(sid: str, kind: str, source: str, body: str, store=None) -> bool:
     """
     if store is None:
         with _store() as own:
-            return present(sid, kind, source, body, own)
+            return present(sid, kind, source, body, own, recommend)
     from persistence.conversation.messages import NewMessage
     try:
         msgs = [row.as_wire_row() for row in store.messages.read_transcript(sid)]
@@ -576,7 +584,8 @@ def present(sid: str, kind: str, source: str, body: str, store=None) -> bool:
                                                                 display_kind="hidden")
         spec = settings.types()[kind]
         ask = " ".join(str(reply["content"] or "").split()) or f"{spec['label']} needed."
-        text = f"_📥 From `{source}` · {spec['emoji']} {spec['label']}_\n\n{body.strip()}\n\n---\n**{ask}**"
+        rec = f"\n\n_I'd go with: {recommend}_" if recommend else ""
+        text = f"_📥 From `{source}` · {spec['emoji']} {spec['label']}_\n\n{body.strip()}{rec}\n\n---\n**{ask}**"
         store.messages.append(sid, NewMessage(role="assistant", content=text))
         store.messages.deactivate_message(sid, int(reply["id"]))
         return True
@@ -585,21 +594,26 @@ def present(sid: str, kind: str, source: str, body: str, store=None) -> bool:
 
 
 def create_item(kind: str, name: str, body: str, source: str = "manual", reply_notes: str = "",
-                timeout: int = 600) -> dict:
+                timeout: int = 600, due: str | None = None, recommend: str = "") -> dict:
     kind = (kind or "").strip().lower()
     types = settings.types()
     if kind not in types:
         raise SystemExit(f"inbox: --type must be one of {', '.join(types)}")
     name = check_name(name)
+    recommend = " ".join((recommend or "").split())
+    if recommend and (len(recommend) > 120 or "_" in recommend):
+        raise SystemExit("inbox: --recommend is one short line (max 120 characters, no underscores)")
+    wake_at = parse_when(due) if due else None  # checked before filing, so a bad --due files nothing
     if not (body or "").strip():
         raise SystemExit("inbox: empty body, nothing to file")
     folder = inbox_dir()
     seeds = folder / ".seeds"
     seeds.mkdir(parents=True, exist_ok=True)
-    title = make_title(kind, name)
+    # A dated item carries its due day in the title ("Deck to Sam · Dec 12"), not the filing day.
+    title = make_title(kind, name, datetime.fromtimestamp(wake_at) if wake_at is not None else None)
     slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:60] or "item"
     seed = seeds / f"{datetime.now():%Y%m%d-%H%M%S}-{slug}.md"
-    seed.write_text(seed_text(kind, title, source, body, reply_notes))
+    seed.write_text(seed_text(kind, title, source, body, reply_notes, recommend))
     proc = subprocess.run(
         [hermes_bin(), "chat", "-Q", "--source", "gui", "--query-file", str(seed)],
         cwd=str(folder), env=_clean_env(), capture_output=True, text=True, timeout=timeout,
@@ -612,12 +626,15 @@ def create_item(kind: str, name: str, body: str, source: str = "manual", reply_n
     with _store() as store:
         store.sessions.update_cwd(sid, str(folder))  # files it under the Inbox project
         store.sessions.set_title(sid, title)
-        present(sid, kind, source, body, store)
+        present(sid, kind, source, body, store, recommend)
     with _ro_conn() as conn:
         row = conn.execute("SELECT title, cwd FROM sessions WHERE id = ?", (sid,)).fetchone()
     if row is None or row["cwd"] != str(folder) or row["title"] != title:
         raise SystemExit(f"inbox: created {sid} but could not file it (row={dict(row) if row else None})")
-    return {"id": sid, "title": title, "type": kind, "seed": str(seed)}
+    out = {"id": sid, "title": title, "type": kind, "seed": str(seed)}
+    if wake_at is not None:  # a dated item (a promise) waits in Snoozed until its day
+        out["due"] = snooze(sid, wake_at, note="due")["wake_at"]
+    return out
 
 
 def file_failure_item(name: str) -> dict:

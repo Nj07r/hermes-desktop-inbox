@@ -40,6 +40,8 @@ def _setup(parser) -> None:
     n.add_argument("--type", required=True, help="read | answer | decide | do, or a type from settings")
     n.add_argument("--title", required=True, help="short name; the type emoji and the date are added")
     n.add_argument("--source", default="manual", help="what filed it, e.g. the cron job name")
+    n.add_argument("--due", help="file it now, show it on this day: tomorrow, fri, 1w, ISO date-time (waits in Snoozed)")
+    n.add_argument("--recommend", default="", help="Decide items: your pick, shown as a one-click answer")
     n.add_argument("--reply-notes", default="", help="how Hermes should handle replies in the item")
     n.add_argument("--reply-notes-file", help="file with reply notes (added to --reply-notes)")
     g = n.add_mutually_exclusive_group()
@@ -96,7 +98,8 @@ def _run(args) -> int:
             notes = args.reply_notes
             if args.reply_notes_file:
                 notes = (notes + "\n" + Path(args.reply_notes_file).expanduser().read_text()).strip()
-            print(json.dumps(core.create_item(args.type, args.title, body, args.source, notes), ensure_ascii=False))
+            print(json.dumps(core.create_item(args.type, args.title, body, args.source, notes,
+                                              due=args.due, recommend=args.recommend), ensure_ascii=False))
         elif cmd == "done":
             print(f"Done: {core.mark_done(args.ref)['title']}")
         elif cmd == "reopen":

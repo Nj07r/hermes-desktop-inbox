@@ -30,6 +30,15 @@ hermes desktop-inbox new --type read --title "Morning brief" --source morning-br
   (for example "when the user says 'more like this', add the topic to ~/notes/taste.md").
 - Filing takes one short Hermes turn (10 to 30 s) and prints JSON with the item id and title.
 
+### Dated items and recommendations
+
+- `--due WHEN` (`tomorrow`, `fri`, `1w`, an ISO date-time) files the item now and shows it on that
+  day. Until then it waits in Snoozed, and its title carries the due day. Use it for promises:
+  `--type do` for what the user owes, `--type read` for what someone owes the user.
+- `--recommend "PICK"` (Decide items, one short line) adds your pick. The pane shows a
+  **Go with: PICK** button; a click sends "Go with: PICK" in the item's chat, and you act on it.
+  Nothing is applied when the user does not answer.
+
 ## Wire an existing cron job to the Inbox
 
 When the user asks to send a cron job's result to the Inbox:

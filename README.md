@@ -179,7 +179,7 @@ plugins:
 
 | Command | Does |
 |---|---|
-| `hermes desktop-inbox new --type T --title NAME [--source S] [--reply-notes TEXT \| --reply-notes-file F] [--body TEXT \| --body-file F]` | Files an item. The body comes from stdin when no body flag is given. |
+| `hermes desktop-inbox new --type T --title NAME [--source S] [--due WHEN] [--recommend PICK] [--reply-notes TEXT \| --reply-notes-file F] [--body TEXT \| --body-file F]` | Files an item. The body comes from stdin when no body flag is given. `--due` files a dated item (a promise, for example): it waits in Snoozed and comes back on that day, with the day in its title. `--recommend` gives a Decide item your pick: the pane shows it as a **Go with** button (key `g`) that answers in the chat. |
 | `hermes desktop-inbox list [--all] [--json]` | Lists open (and with `--all`, recently done) items and failing jobs. |
 | `hermes desktop-inbox done [REF]` | Closes an item. `REF` is a session id or exact title; inside an item, no `REF` is needed. |
 | `hermes desktop-inbox reopen REF` | Puts a closed item back. |
