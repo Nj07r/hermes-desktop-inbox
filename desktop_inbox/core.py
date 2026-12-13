@@ -321,6 +321,10 @@ def attention_cards() -> list[dict]:
                             reason = str(p.get("reason") or p.get("summary") or "") if isinstance(p, dict) else ""
                         except Exception:
                             reason = ""
+                    # Created blocked (queued behind another card, unblocked by the orchestrator):
+                    # nobody is asking the user anything yet.
+                    if ev and ev["kind"] == "blocked" and reason == "initial_status":
+                        continue
                     out.append({
                         "id": t["id"], "board": board, "title": t["title"], "status": t["status"],
                         "block_kind": t["block_kind"], "assignee": t["assignee"],
